@@ -225,11 +225,13 @@ void test_remove_if(ExPolicy const& policy)
 
 // the whole-range kernel calls the predicate once for each pack and each
 // element of the tail, the element-wise loop once for each element
-template <typename T>
+template <typename T, bool DistinctSentinel = false>
 void test_remove_if_calls()
 {
     using policy = hpx::execution::simd_policy;
-    using iterator = typename std::vector<T>::iterator;
+    using base_iterator = typename std::vector<T>::iterator;
+    using iterator = std::conditional_t<DistinctSentinel,
+        std::counted_iterator<base_iterator>, base_iterator>;
     using pack = hpx::parallel::detail::datapar_remove_pack_t<policy, iterator>;
     constexpr bool kernel =
         hpx::parallel::detail::datapar_remove_if_applies<policy, iterator,
@@ -243,8 +245,24 @@ void test_remove_if_calls()
             expected.end(), [](T const& value) { return value == T(2); });
 
         std::size_t calls = 0;
-        auto const end = hpx::remove_if(hpx::execution::simd, c.begin(),
-            c.end(), counted_equal_to_two<T>{&calls});
+        auto const end = [&] {
+            if constexpr (DistinctSentinel)
+            {
+                auto const count =
+                    static_cast<std::iter_difference_t<iterator>>(size);
+                auto const result = hpx::ranges::remove_if(hpx::execution::simd,
+                    iterator(c.begin(), count), std::default_sentinel,
+                    counted_equal_to_two<T>{&calls});
+                HPX_TEST(result.end().base() == c.end());
+                HPX_TEST_EQ(result.end().count(), 0);
+                return result.begin().base();
+            }
+            else
+            {
+                return hpx::remove_if(hpx::execution::simd, c.begin(), c.end(),
+                    counted_equal_to_two<T>{&calls});
+            }
+        }();
         HPX_TEST(end - c.begin() == expected_end - expected.begin());
         HPX_TEST(std::equal(expected.begin(), expected_end, c.begin()));
 
@@ -292,6 +310,7 @@ template <typename T>
 void test_remove_if()
 {
     test_remove_if_calls<T>();
+    test_remove_if_calls<T, true>();
     test_remove_if<T, contiguous_tag>();
     test_remove_if<T, std::random_access_iterator_tag>();
     test_remove_if<T, std::forward_iterator_tag>();
